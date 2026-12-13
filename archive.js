@@ -105,16 +105,63 @@ function renderEntry(r,s){
   urls.forEach((url,i)=>{if(url){const a=link(url);a.append(document.createTextNode(specs[i][0]),el("small","",specs[i][1]));links.append(a);}});
   if(links.childElementCount)content.append(links);article.append(content);return article;
 }
+function normalizeSearch(value){return String(value??"").normalize("NFKC").toLocaleLowerCase("ja").trim();}
+function genresFor(review){return [...new Set(String(review["ジャンル"]??"").normalize("NFKC").split(/[、,\/;|\n]+/).map(x=>x.trim()).filter(Boolean))];}
+function yearFor(review){const s=String(review["公開日"]??"").normalize("NFKC").trim();const m=s.match(/(?:^|[^\d])((?:19|20)\d{2})(?!\d)/);return m?m[1]:"";}
+function filterReviews(reviews,keyword,genre,year){
+  const tokens=normalizeSearch(keyword).split(/\s+/).filter(Boolean);
+  return reviews.filter(r=>{
+    const haystack=normalizeSearch(["評論ID","対象・団体","作品名","副題","分類","ジャンル","キーワード","紹介文","公開日","版"].map(k=>r[k]??"").join(" "));
+    return tokens.every(t=>haystack.includes(t))&&(!genre||(genre==="__unset__"?!genresFor(r).length:genresFor(r).includes(genre)))&&(!year||(year==="__unset__"?!yearFor(r):yearFor(r)===year));
+  });
+}
+
+let archiveState=null;
+function optionsFor(select,values,allLabel,hasUnset){
+  const previous=select.value;
+  const opts=[["",allLabel],...values.map(v=>[v,v]),...(hasUnset?[["__unset__","未設定"]]:[])];
+  select.replaceChildren(...opts.map(([value,label])=>{const o=el("option","",label);o.value=value;return o;}));
+  if(opts.some(([v])=>v===previous))select.value=previous;
+}
+function setupFilters(reviews){
+  if(!$("filters"))return;
+  const genres=[...new Set(reviews.flatMap(genresFor))].sort((a,b)=>a.localeCompare(b,"ja"));
+  const years=[...new Set(reviews.map(yearFor).filter(Boolean))].sort((a,b)=>Number(b)-Number(a));
+  optionsFor($("genreFilter"),genres,"すべてのジャンル",reviews.some(r=>!genresFor(r).length));
+  optionsFor($("yearFilter"),years,"すべての公開年",reviews.some(r=>!yearFor(r)));
+  $("filters").hidden=false;
+}
+function applyFilters(){
+  if(!archiveState)return;
+  const {settings,reviews}=archiveState;
+  const keyword=$("keywordFilter")?.value??"";
+  const genre=$("genreFilter")?.value??"";
+  const year=$("yearFilter")?.value??"";
+  const filtered=filterReviews(reviews,keyword,genre,year);
+  $("count").textContent=(keyword.trim()||genre||year)?filtered.length+" / "+reviews.length+" 件":String(reviews.length).padStart(2,"0")+(reviews.length===1?" REVIEW":" REVIEWS");
+  $("entries").replaceChildren(...filtered.map(r=>renderEntry(r,settings)));
+  $("status").textContent=!reviews.length?"公開中の評論はありません。":!filtered.length?"条件に一致する評論がありません。検索条件を変更してください。":"";
+}
+function bindFilters(){
+  if(!$("filters"))return;
+  $("keywordFilter").addEventListener("input",applyFilters);
+  $("genreFilter").addEventListener("change",applyFilters);
+  $("yearFilter").addEventListener("change",applyFilters);
+  $("clearFilters").addEventListener("click",()=>{
+    $("keywordFilter").value="";$("genreFilter").value="";$("yearFilter").value="";
+    applyFilters();$("keywordFilter").focus();
+  });
+}
+
 function render(settings,reviews){
   $("mast").textContent=settings["サイト名"];document.title=settings["サイト名"]+" | 舞踊評論アーカイブ";
   $("eyebrow").textContent=settings["英語ラベル"];$("subtitle").textContent=settings["サブタイトル"];
   $("aboutText").textContent=settings["サイト紹介文"];$("pdfInfo").textContent=settings["PDF利用案内"];
   $("footerText").textContent=settings["サイト名"]+" / ARCHIVE";
-  $("count").textContent=String(reviews.length).padStart(2,"0")+(reviews.length===1?" REVIEW":" REVIEWS");
-  $("entries").replaceChildren(...reviews.map(r=>renderEntry(r,settings)));
-  $("status").textContent=reviews.length?"":"公開中の評論はありません。";
+  archiveState={settings,reviews};setupFilters(reviews);applyFilters();
 }
 async function loadArchive(){
+  archiveState=null;if($("filters"))$("filters").hidden=true;
   $("status").textContent="評論を読み込んでいます…";$("entries").replaceChildren();$("count").textContent="—";
   try{
     const [settingsTable,reviewsTable]=await Promise.all([
@@ -128,4 +175,5 @@ async function loadArchive(){
     $("status").replaceChildren(document.createTextNode("評論を読み込めませんでした。通信状況をご確認ください。 "),button);
   }
 }
+bindFilters();
 loadArchive();
